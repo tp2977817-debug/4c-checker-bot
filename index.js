@@ -1,4 +1,3 @@
-
 import {
   Client,
   GatewayIntentBits,
@@ -54,24 +53,29 @@ function docDuLieu() {
       fs.readFileSync(DATA_FILE, "utf8")
     );
 
+    const safeSaved =
+      saved && typeof saved === "object" && !Array.isArray(saved)
+        ? saved
+        : {};
+
     return {
       dmUserId:
-        typeof saved.dmUserId === "string"
-          ? saved.dmUserId
+        typeof safeSaved.dmUserId === "string"
+          ? safeSaved.dmUserId
           : null,
 
-      queue: Array.isArray(saved.queue)
+      queue: Array.isArray(safeSaved.queue)
         ? [...new Set(
-            saved.queue
+            safeSaved.queue
               .filter(x => typeof x === "string")
               .map(x => x.toLowerCase())
               .filter(x => /^[a-z0-9]{4}$/.test(x))
           )]
         : [],
 
-      hits: Array.isArray(saved.hits)
+      hits: Array.isArray(safeSaved.hits)
         ? [...new Set(
-            saved.hits
+            safeSaved.hits
               .filter(x => typeof x === "string")
               .map(x => x.toLowerCase())
               .filter(x => /^[a-z0-9]{4}$/.test(x))
@@ -410,6 +414,8 @@ function batDauTao(soLuong) {
 }
 
 function dungTao() {
+  const dangHoatDong = boTaoDangChay || boTaoTimer !== null;
+
   if (boTaoTimer) {
     clearInterval(boTaoTimer);
   }
@@ -417,11 +423,12 @@ function dungTao() {
   boTaoTimer = null;
   boTaoDangChay = false;
 
-  luuDuLieu();
+  if (dangHoatDong) {
+    luuDuLieu();
+    console.log("Đã dừng bộ tạo tên.");
+  }
 
-  console.log("Đã dừng bộ tạo tên.");
-
-  return true;
+  return dangHoatDong;
 }
 
 // ==========================================
@@ -574,12 +581,22 @@ client.on(
           });
         }
 
+        data.queue.push(...danhSach);
+
+        if (!luuDuLieu()) {
+          data.queue = data.queue.filter(ten => !danhSach.includes(ten));
+          return interaction.reply({
+            content: "❌ Đã tạo danh sách nhưng không thể lưu dữ liệu. Vui lòng thử lại.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
         return interaction.reply({
           content:
-            `**ĐÃ TẠO ${danhSach.length} TÊN**\n` +
-            "```text\n" +
-            danhSach.join("\n") +
-            "\n```",
+            `**ĐÃ TẠO VÀ LƯU ${danhSach.length} TÊN VÀO DANH SÁCH CHỜ**\\n` +
+            "```text\\n" +
+            danhSach.join("\\n") +
+            "\\n```",
           ...PHAN_HOI_RIENG
         });
       }
@@ -835,6 +852,18 @@ async function khoiDongBot() {
 
   await client.login(TOKEN);
 }
+
+process.on("SIGINT", () => {
+  dungTao();
+  client.destroy();
+  process.exit(0);
+});
+
+process.on("SIGTERM", () => {
+  dungTao();
+  client.destroy();
+  process.exit(0);
+});
 
 khoiDongBot().catch(error => {
   console.error("LỖI KHỞI ĐỘNG BOT:", error);
