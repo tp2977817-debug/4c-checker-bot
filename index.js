@@ -6,7 +6,8 @@ const {
   Routes,
   SlashCommandBuilder,
   EmbedBuilder,
-  PermissionFlagsBits
+  PermissionFlagsBits,
+  Events
 } = require("discord.js");
 
 const fs = require("node:fs");
@@ -28,84 +29,37 @@ const DB_FILE = "./data.json";
 
 function loadDB() {
   try {
-    return JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
-  } catch {
-    return { queue: [], hits: [], channelId: null };
-  }
+    const data = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
+    if (data.guilds) return data;
+  } catch {}
+
+  return { guilds: {} };
 }
 
 let db = loadDB();
 
 function saveDB() {
-  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
+  const temp = DB_FILE + ".tmp";
+  fs.writeFileSync(temp, JSON.stringify(db, null, 2));
+  fs.renameSync(temp, DB_FILE);
 }
 
-const commands = [
-  new SlashCommandBuilder()
-    .setName("generate")
-    .setDescription("Tạo username 4 ký tự")
-    .addIntegerOption(o =>
-      o.setName("amount")
-        .setDescription("Số lượng")
-        .setMinValue(1)
-        .setMaxValue(50)
-    )
-    .addStringOption(o =>
-      o.setName("mode")
-        .setDescription("Kiểu username")
-        .addChoices(
-          { name: "Chữ + số", value: "mixed" },
-          { name: "Chỉ chữ", value: "letters" },
-          { name: "Chỉ số", value: "numbers" }
-        )
-    ),
+function getGuildData(guildId) {
+  if (!db.guilds[guildId]) {
+    db.guilds[guildId] = {
+      queue: [],
+      hits: [],
+      channelId: null
+    };
+    saveDB();
+  }
 
-  new SlashCommandBuilder()
-    .setName("queue")
-    .setDescription("Quản lý danh sách 4C")
-    .addSubcommand(s =>
-      s.setName("add")
-        .setDescription("Thêm tên vào Queue")
-        .addStringOption(o =>
-          o.setName("username")
-            .setDescription("Tên 4 ký tự")
-            .setRequired(true)
-        )
-    )
-    .addSubcommand(s =>
-      s.setName("remove")
-        .setDescription("Xóa tên khỏi Queue")
-        .addStringOption(o =>
-          o.setName("username")
-            .setDescription("Tên cần xóa")
-            .setRequired(true)
-        )
-    )
-    .addSubcommand(s =>
-      s.setName("list")
-        .setDescription("Xem Queue")
-    ),
+  return db.guilds[guildId];
+}
 
-  new SlashCommandBuilder()
-    .setName("hit")
-    .setDescription("Ghi nhận username đã xác minh")
-    .addStringOption(o =>
-      o.setName("username")
-        .setDescription("Username 4 ký tự")
-        .setRequired(true)
-    ),
-
-  new SlashCommandBuilder()
-    .setName("setchannel")
-    .setDescription("Chọn kênh thông báo")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.ManageGuild
-    ),
-
-  new SlashCommandBuilder()
-    .setName("help")
-    .setDescription("Hướng dẫn sử dụng")
-].map(c => c.toJSON());
+function validName(name) {
+  return /^[a-z0-9]{4}$/i.test(name);
+}
 
 function generateName(mode) {
   const chars = {
@@ -122,24 +76,118 @@ function generateName(mode) {
   ).join("");
 }
 
-function validName(name) {
-  return /^[a-z0-9]{4}$/i.test(name);
+// SLASH COMMANDS
+
+const commands = [
+  new SlashCommandBuilder()
+    .setName("generate")
+    .setDescription("Generate 4-character candidates")
+    .addIntegerOption(o =>
+      o.setName("amount")
+        .setDescription("Number of candidates")
+        .setMinValue(1)
+        .setMaxValue(50)
+        .setRequired(false)
+    )
+    .addStringOption(o =>
+      o.setName("mode")
+        .setDescription("Character style")
+        .setRequired(false)
+        .addChoices(
+          { name: "Letters + numbers", value: "mixed" },
+          { name: "Letters only", value: "letters" },
+          { name: "Numbers only", value: "numbers" }
+        )
+    ),
+
+  new SlashCommandBuilder()
+    .setName("hit")
+    .setDescription("Record a manually verified username")
+    .addStringOption(o =>
+      o.setName("username")
+        .setDescription("Four-character username")
+        .setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("queueadd")
+    .setDescription("Add username to Queue")
+    .addStringOption(o =>
+      o.setName("username")
+        .setDescription("Four-character username")
+        .setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("queuelist")
+    .setDescription("Show Queue"),
+
+  new SlashCommandBuilder()
+    .setName("queueremove")
+    .setDescription("Remove username from Queue")
+    .addStringOption(o =>
+      o.setName("username")
+        .setDescription("Username to remove")
+        .setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("setchannel")
+    .setDescription("Set the notification channel")
+    .setDefaultMemberPermissions(
+      PermissionFlagsBits.ManageGuild
+    ),
+
+  new SlashCommandBuilder()
+    .setName("help")
+    .setDescription("Show bot commands")
+].map(command => command.toJSON());
+
+// REGISTER COMMANDS
+
+async function registerCommands() {
+  const rest = new REST({ version: "10" }).setToken(TOKEN);
+
+  const route = GUILD_ID
+    ? Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID)
+    : Routes.applicationCommands(CLIENT_ID);
+
+  await rest.put(route, { body: commands });
+
+  console.log(
+    GUILD_ID
+      ? "Guild slash commands registered."
+      : "Global slash commands registered."
+  );
 }
 
-async function notifyHit(username, user) {
-  if (!db.channelId) return;
+// NOTIFICATION
+
+async function sendHitNotification(guildId, username, user) {
+  const data = getGuildData(guildId);
+
+  if (!data.channelId) return;
 
   try {
-    const channel = await client.channels.fetch(db.channelId);
+    const channel = await client.channels.fetch(data.channelId);
+
     if (!channel || !channel.isTextBased()) return;
 
     const embed = new EmbedBuilder()
       .setColor(0x22c55e)
-      .setTitle("🥥 0PA8 — 4C HIT!")
+      .setTitle("🥥 0PA8 — Username HIT!")
       .setDescription(`Username: **\`${username}\`**`)
       .addFields(
-        { name: "Người ghi nhận", value: `${user}`, inline: true },
-        { name: "Trạng thái", value: "Đã xác minh thủ công", inline: true }
+        {
+          name: "Confirmed by",
+          value: `${user}`,
+          inline: true
+        },
+        {
+          name: "Status",
+          value: "Manually confirmed",
+          inline: true
+        }
       )
       .setTimestamp();
 
@@ -149,44 +197,61 @@ async function notifyHit(username, user) {
   }
 }
 
-client.once("ready", async () => {
-  console.log(`0PA8 online: ${client.user.tag}`);
+// READY
 
-  const rest = new REST({ version: "10" }).setToken(TOKEN);
+client.once(Events.ClientReady, async readyClient => {
+  console.log(`🥥 0PA8 online: ${readyClient.user.tag}`);
 
   try {
-    const route = GUILD_ID
-      ? Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID)
-      : Routes.applicationCommands(CLIENT_ID);
-
-    await rest.put(route, { body: commands });
-    console.log("Slash commands registered.");
+    await registerCommands();
   } catch (error) {
-    console.error("Registration error:", error);
+    console.error("Command registration failed:", error);
   }
 });
 
-client.on("interactionCreate", async interaction => {
+// INTERACTIONS
+
+client.on(Events.InteractionCreate, async interaction => {
   if (!interaction.isChatInputCommand()) return;
+  if (!interaction.guildId) {
+    return interaction.reply({
+      content: "Please use this command inside a server.",
+      ephemeral: true
+    });
+  }
+
+  const guildId = interaction.guildId;
+  const data = getGuildData(guildId);
+  const command = interaction.commandName;
 
   try {
-    const command = interaction.commandName;
+    // GENERATE
 
     if (command === "generate") {
-      const amount = interaction.options.getInteger("amount") || 10;
-      const mode = interaction.options.getString("mode") || "mixed";
+      const amount =
+        interaction.options.getInteger("amount") || 10;
+
+      const mode =
+        interaction.options.getString("mode") || "mixed";
 
       const names = new Set();
 
       while (names.size < amount) {
-        names.add(generateName(mode));
+        const name = generateName(mode);
+
+        if (
+          !data.queue.includes(name) &&
+          !data.hits.some(hit => hit.username === name)
+        ) {
+          names.add(name);
+        }
       }
 
       const embed = new EmbedBuilder()
         .setColor(0x8b5a2b)
         .setTitle("🥥 0PA8 — 4C Generator")
         .setDescription(
-          [...names].map(n => `\`${n}\``).join("\n")
+          [...names].map(name => `\`${name}\``).join("\n")
         )
         .setFooter({
           text: `${names.size} candidates generated`
@@ -198,167 +263,208 @@ client.on("interactionCreate", async interaction => {
       });
     }
 
-    if (command === "queue") {
-      const action = interaction.options.getSubcommand();
+    // QUEUE ADD
 
-      if (action === "add") {
-        const name = interaction.options
-          .getString("username").toLowerCase();
+    if (command === "queueadd") {
+      const username = interaction.options
+        .getString("username")
+        .trim()
+        .toLowerCase();
 
-        if (!validName(name)) {
-          return interaction.reply({
-            content: "Username phải có đúng 4 chữ hoặc số.",
-            ephemeral: true
-          });
-        }
-
-        if (db.queue.includes(name)) {
-          return interaction.reply({
-            content: `\`${name}\` đã có trong Queue.`,
-            ephemeral: true
-          });
-        }
-
-        db.queue.push(name);
-        saveDB();
-
+      if (!validName(username)) {
         return interaction.reply({
-          content: `🥥 Đã thêm \`${name}\` vào Queue.`
-        });
-      }
-
-      if (action === "remove") {
-        const name = interaction.options
-          .getString("username").toLowerCase();
-
-        if (!db.queue.includes(name)) {
-          return interaction.reply({
-            content: "Không tìm thấy username trong Queue.",
-            ephemeral: true
-          });
-        }
-
-        db.queue = db.queue.filter(n => n !== name);
-        saveDB();
-
-        return interaction.reply({
-          content: `Đã xóa \`${name}\` khỏi Queue.`
-        });
-      }
-
-      if (action === "list") {
-        const names = db.queue.slice(0, 40);
-
-        const embed = new EmbedBuilder()
-          .setColor(0x8b5a2b)
-          .setTitle("🥥 0PA8 — 4C Queue")
-          .setDescription(
-            names.length
-              ? names.map((n, i) => `\`${i + 1}.\` \`${n}\``).join("\n")
-              : "Queue hiện đang trống."
-          )
-          .setFooter({
-            text: `Tổng cộng: ${db.queue.length} username`
-          });
-
-        return interaction.reply({
-          embeds: [embed],
+          content: "Username must contain exactly 4 letters or numbers.",
           ephemeral: true
         });
       }
+
+      if (data.queue.includes(username)) {
+        return interaction.reply({
+          content: `\`${username}\` is already in Queue.`,
+          ephemeral: true
+        });
+      }
+
+      data.queue.push(username);
+      saveDB();
+
+      return interaction.reply({
+        content: `🥥 Added \`${username}\` to Queue.`
+      });
     }
 
+    // QUEUE LIST
+
+    if (command === "queuelist") {
+      const names = data.queue;
+
+      const embed = new EmbedBuilder()
+        .setColor(0x8b5a2b)
+        .setTitle("🥥 0PA8 — Queue")
+        .setDescription(
+          names.length
+            ? names.slice(0, 40)
+                .map((name, index) =>
+                  `\`${index + 1}.\` \`${name}\``
+                ).join("\n")
+            : "Queue is empty."
+        )
+        .setFooter({
+          text: `Total: ${names.length} usernames`
+        });
+
+      return interaction.reply({
+        embeds: [embed],
+        ephemeral: true
+      });
+    }
+
+    // QUEUE REMOVE
+
+    if (command === "queueremove") {
+      const username = interaction.options
+        .getString("username")
+        .trim()
+        .toLowerCase();
+
+      if (!data.queue.includes(username)) {
+        return interaction.reply({
+          content: `\`${username}\` was not found in Queue.`,
+          ephemeral: true
+        });
+      }
+
+      data.queue = data.queue.filter(
+        name => name !== username
+      );
+
+      saveDB();
+
+      return interaction.reply({
+        content: `Removed \`${username}\` from Queue.`
+      });
+    }
+
+    // HIT
+
     if (command === "hit") {
-      const name = interaction.options
-        .getString("username").toLowerCase();
+      const username = interaction.options
+        .getString("username")
+        .trim()
+        .toLowerCase();
 
-      if (!validName(name)) {
+      if (!validName(username)) {
         return interaction.reply({
-          content: "Username phải có đúng 4 ký tự.",
+          content: "Username must contain exactly 4 characters.",
           ephemeral: true
         });
       }
 
-      if (db.hits.some(h => h.username === name)) {
+      if (
+        data.hits.some(hit => hit.username === username)
+      ) {
         return interaction.reply({
-          content: "Username này đã được ghi nhận trước đó.",
+          content: "This username was already recorded.",
           ephemeral: true
         });
       }
 
-      const hit = {
-        username: name,
+      data.hits.push({
+        username,
         userId: interaction.user.id,
         time: new Date().toISOString()
-      };
+      });
 
-      db.hits.push(hit);
-      db.queue = db.queue.filter(n => n !== name);
+      data.queue = data.queue.filter(
+        name => name !== username
+      );
+
       saveDB();
 
       const embed = new EmbedBuilder()
         .setColor(0x22c55e)
-        .setTitle("🥥 0PA8 — Username HIT!")
-        .setDescription(`**Username:** \`${name}\``)
-        .addFields({
-          name: "Người ghi nhận",
-          value: `${interaction.user}`
-        })
-        .setFooter({
-          text: "Đã xác minh thủ công"
-        })
+        .setTitle("🥥 0PA8 — Username recorded")
+        .addFields(
+          {
+            name: "Username",
+            value: `\`${username}\``
+          },
+          {
+            name: "Status",
+            value: "Manually confirmed by user"
+          }
+        )
         .setTimestamp();
 
       await interaction.reply({ embeds: [embed] });
-      await notifyHit(name, interaction.user);
+
+      await sendHitNotification(
+        guildId,
+        username,
+        interaction.user
+      );
 
       return;
     }
 
+    // SET CHANNEL
+
     if (command === "setchannel") {
-      if (!interaction.memberPermissions?.has(
-        PermissionFlagsBits.ManageGuild
-      )) {
+      if (
+        !interaction.memberPermissions?.has(
+          PermissionFlagsBits.ManageGuild
+        )
+      ) {
         return interaction.reply({
-          content: "Bạn cần quyền Manage Server.",
+          content: "You need Manage Server permission.",
           ephemeral: true
         });
       }
 
-      db.channelId = interaction.channelId;
+      data.channelId = interaction.channelId;
       saveDB();
 
       return interaction.reply({
-        content: "🥥 Đã đặt kênh này làm kênh thông báo 4C."
+        content: "🥥 This channel is now the 0PA8 notification channel."
       });
     }
 
+    // HELP
+
     if (command === "help") {
+      const embed = new EmbedBuilder()
+        .setColor(0x8b5a2b)
+        .setTitle("🥥 0PA8 4C BOT")
+        .setDescription(
+          [
+            "`/generate` — Generate 4C candidates",
+            "`/hit` — Record manually verified username",
+            "`/queueadd` — Add username to Queue",
+            "`/queuelist` — Show Queue",
+            "`/queueremove` — Remove username",
+            "`/setchannel` — Set notification channel",
+            "`/help` — Show commands"
+          ].join("\n\n")
+        );
+
       return interaction.reply({
-        content:
-          "**🥥 0PA8 4C SNIPER v2**\n\n" +
-          "`/generate` — Tạo username 4C\n" +
-          "`/queue add` — Thêm username\n" +
-          "`/queue list` — Xem Queue\n" +
-          "`/queue remove` — Xóa username\n" +
-          "`/hit` — Ghi nhận username đã xác minh\n" +
-          "`/setchannel` — Chọn kênh thông báo\n" +
-          "`/help` — Trợ giúp",
+        embeds: [embed],
         ephemeral: true
       });
     }
-  } catch (error) {
-    console.error(error);
 
-    const message = {
-      content: "Có lỗi xảy ra. Hãy thử lại sau.",
+  } catch (error) {
+    console.error("Command error:", error);
+
+    const response = {
+      content: "An error occurred. Please try again.",
       ephemeral: true
     };
 
     if (interaction.replied || interaction.deferred) {
-      await interaction.followUp(message).catch(() => {});
+      await interaction.followUp(response).catch(() => {});
     } else {
-      await interaction.reply(message).catch(() => {});
+      await interaction.reply(response).catch(() => {});
     }
   }
 });
