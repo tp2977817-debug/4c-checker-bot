@@ -5,39 +5,38 @@ import {
   REST,
   Routes,
   SlashCommandBuilder,
-  EmbedBuilder
+  EmbedBuilder,
+  MessageFlags,
+  Events
 } from "discord.js";
 
 import fs from "node:fs";
+import path from "node:path";
+
+// ==========================================
+// CẤU HÌNH
+// ==========================================
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const GUILD_ID = process.env.GUILD_ID || "";
 
+const DATA_FILE = path.join(process.cwd(), "data.json");
+
 if (!TOKEN || !CLIENT_ID) {
-  console.error("Missing DISCORD_TOKEN or CLIENT_ID.");
+  console.error("LỖI: Thiếu DISCORD_TOKEN hoặc CLIENT_ID.");
   process.exit(1);
 }
 
-const DATA_FILE = "./data.json";
+const PHAN_HOI_RIENG = {
+  flags: MessageFlags.Ephemeral
+};
 
-function loadData() {
-  try {
-    if (fs.existsSync(DATA_FILE)) {
-      const saved = JSON.parse(
-        fs.readFileSync(DATA_FILE, "utf8")
-      );
+// ==========================================
+// QUẢN LÝ DỮ LIỆU
+// ==========================================
 
-      return {
-        dmUserId: saved.dmUserId || null,
-        queue: Array.isArray(saved.queue) ? saved.queue : [],
-        hits: Array.isArray(saved.hits) ? saved.hits : []
-      };
-    }
-  } catch (error) {
-    console.error("Data loading error:", error);
-  }
-
+function duLieuMacDinh() {
   return {
     dmUserId: null,
     queue: [],
@@ -45,35 +44,136 @@ function loadData() {
   };
 }
 
-let data = loadData();
+function docDuLieu() {
+  try {
+    if (!fs.existsSync(DATA_FILE)) {
+      return duLieuMacDinh();
+    }
 
-function saveData() {
-  fs.writeFileSync(
-    DATA_FILE,
-    JSON.stringify(data, null, 2)
-  );
+    const saved = JSON.parse(
+      fs.readFileSync(DATA_FILE, "utf8")
+    );
+
+    return {
+      dmUserId:
+        typeof saved.dmUserId === "string"
+          ? saved.dmUserId
+          : null,
+
+      queue: Array.isArray(saved.queue)
+        ? [...new Set(
+            saved.queue
+              .filter(x => typeof x === "string")
+              .map(x => x.toLowerCase())
+              .filter(x => /^[a-z0-9]{4}$/.test(x))
+          )]
+        : [],
+
+      hits: Array.isArray(saved.hits)
+        ? [...new Set(
+            saved.hits
+              .filter(x => typeof x === "string")
+              .map(x => x.toLowerCase())
+              .filter(x => /^[a-z0-9]{4}$/.test(x))
+          )]
+        : []
+    };
+  } catch (error) {
+    console.error("LỖI ĐỌC DỮ LIỆU:", error);
+    return duLieuMacDinh();
+  }
 }
+
+let data = docDuLieu();
+
+function luuDuLieu() {
+  try {
+    const tam = DATA_FILE + ".tmp";
+
+    fs.writeFileSync(
+      tam,
+      JSON.stringify(data, null, 2),
+      "utf8"
+    );
+
+    fs.renameSync(tam, DATA_FILE);
+
+    return true;
+  } catch (error) {
+    console.error("LỖI LƯU DỮ LIỆU:", error);
+    return false;
+  }
+}
+
+// ==========================================
+// KIỂM TRA VÀ CHUẨN HÓA DỮ LIỆU
+// ==========================================
+
+function chuanHoaDuLieu() {
+  if (!data || typeof data !== "object") {
+    data = duLieuMacDinh();
+  }
+
+  if (!Array.isArray(data.queue)) {
+    data.queue = [];
+  }
+
+  if (!Array.isArray(data.hits)) {
+    data.hits = [];
+  }
+
+  data.queue = [...new Set(
+    data.queue
+      .filter(x => typeof x === "string")
+      .map(x => x.toLowerCase())
+      .filter(x => /^[a-z0-9]{4}$/.test(x))
+  )];
+
+  data.hits = [...new Set(
+    data.hits
+      .filter(x => typeof x === "string")
+      .map(x => x.toLowerCase())
+      .filter(x => /^[a-z0-9]{4}$/.test(x))
+  )];
+
+  if (typeof data.dmUserId !== "string") {
+    data.dmUserId = null;
+  }
+}
+
+chuanHoaDuLieu();
+luuDuLieu();
+
+// ==========================================
+// KHỞI TẠO BOT
+// ==========================================
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds]
 });
 
-let generatorTimer = null;
-let generatedTotal = 0;
-let generatorTarget = 0;
-let generatorOwner = null;
+let boTaoDangChay = false;
+let boTaoTimer = null;
+
+let tongDaTao = 0;
+let mucTieu = 0;
+
+// ==========================================
+// DANH SÁCH LỆNH
+// ==========================================
 
 const commands = [
   new SlashCommandBuilder()
     .setName("setdm")
-    .setDescription("Đăng ký nhận thông báo qua DM"),
+    .setDescription("Đăng ký tài khoản nhận thông báo riêng"),
 
   new SlashCommandBuilder()
     .setName("generate")
-    .setDescription("Tạo username 4 ký tự")
+    .setDescription("Tạo danh sách tên người dùng 4 ký tự")
     .addIntegerOption(option =>
-      option.setName("amount")
-        .setDescription("Số lượng")
+      option
+        .setName("amount")
+        .setDescription("Số lượng tên cần tạo")
         .setMinValue(1)
         .setMaxValue(50)
         .setRequired(false)
@@ -81,10 +181,11 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("start")
-    .setDescription("Bắt đầu Auto Generate 4C")
+    .setDescription("Bắt đầu tạo tên 4 ký tự hàng loạt")
     .addIntegerOption(option =>
-      option.setName("amount")
-        .setDescription("Số lượng username cần tạo")
+      option
+        .setName("amount")
+        .setDescription("Số lượng tên cần tạo")
         .setMinValue(100)
         .setMaxValue(10000)
         .setRequired(false)
@@ -92,18 +193,19 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("stop")
-    .setDescription("Dừng Auto Generate"),
+    .setDescription("Dừng quá trình tạo tên"),
 
   new SlashCommandBuilder()
     .setName("status")
-    .setDescription("Xem tiến trình"),
+    .setDescription("Xem trạng thái hoạt động của bot"),
 
   new SlashCommandBuilder()
     .setName("queueadd")
-    .setDescription("Thêm username vào queue")
+    .setDescription("Thêm tên vào danh sách chờ")
     .addStringOption(option =>
-      option.setName("username")
-        .setDescription("Username 4 ký tự")
+      option
+        .setName("username")
+        .setDescription("Tên gồm đúng 4 chữ cái hoặc số")
         .setMinLength(4)
         .setMaxLength(4)
         .setRequired(true)
@@ -111,14 +213,15 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("queuelist")
-    .setDescription("Xem danh sách queue"),
+    .setDescription("Xem danh sách tên đang chờ"),
 
   new SlashCommandBuilder()
     .setName("queueremove")
-    .setDescription("Xóa username khỏi queue")
+    .setDescription("Xóa tên khỏi danh sách chờ")
     .addStringOption(option =>
-      option.setName("username")
-        .setDescription("Username cần xóa")
+      option
+        .setName("username")
+        .setDescription("Tên cần xóa")
         .setMinLength(4)
         .setMaxLength(4)
         .setRequired(true)
@@ -126,10 +229,11 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("hit")
-    .setDescription("Xác nhận thủ công username và gửi DM")
+    .setDescription("Ghi nhận tên đã xác minh và gửi thông báo riêng")
     .addStringOption(option =>
-      option.setName("username")
-        .setDescription("Username đã xác minh")
+      option
+        .setName("username")
+        .setDescription("Tên gồm đúng 4 ký tự")
         .setMinLength(4)
         .setMaxLength(4)
         .setRequired(true)
@@ -137,142 +241,221 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("help")
-    .setDescription("Hướng dẫn sử dụng")
+    .setDescription("Xem hướng dẫn sử dụng bot")
 ].map(command => command.toJSON());
 
-async function registerCommands() {
-  const rest = new REST({ version: "10" }).setToken(TOKEN);
+// ==========================================
+// ĐĂNG KÝ LỆNH
+// ==========================================
+
+async function dangKyLenh() {
+  const rest = new REST({
+    version: "10"
+  }).setToken(TOKEN);
 
   if (GUILD_ID) {
     await rest.put(
-      Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
+      Routes.applicationGuildCommands(
+        CLIENT_ID,
+        GUILD_ID
+      ),
       { body: commands }
     );
 
-    console.log("Guild commands registered.");
+    console.log("Đã đăng ký lệnh cho máy chủ.");
   } else {
     await rest.put(
       Routes.applicationCommands(CLIENT_ID),
       { body: commands }
     );
 
-    console.log("Global commands registered.");
+    console.log("Đã đăng ký lệnh toàn Discord.");
   }
 }
 
-function isFourCharacters(name) {
-  return /^[a-zA-Z0-9_]{4}$/.test(name);
+// ==========================================
+// KIỂM TRA QUYỀN VÀ TÊN
+// ==========================================
+
+function laChuBot(userId) {
+  return Boolean(
+    data.dmUserId &&
+    data.dmUserId === userId
+  );
 }
 
-function generateNames(amount) {
-  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
-  const results = new Set();
+function tenHopLe(username) {
+  return /^[a-z0-9]{4}$/.test(username);
+}
 
-  const existing = new Set([
+// ==========================================
+// TẠO TÊN 4 KÝ TỰ
+// ==========================================
+
+function taoDanhSach(soLuong) {
+  chuanHoaDuLieu();
+
+  const kyTu = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+  const daTonTai = new Set([
     ...data.queue,
     ...data.hits
   ]);
 
-  const maximum = 36 ** 4 - existing.size;
+  const ketQua = new Set();
 
-  if (maximum <= 0) return [];
+  const tongToiDa = 36 ** 4;
+  const conLai = tongToiDa - daTonTai.size;
 
-  const target = Math.min(amount, maximum);
+  if (conLai <= 0) {
+    return [];
+  }
 
-  while (results.size < target) {
-    let name = "";
+  const mucTieuTao = Math.min(
+    soLuong,
+    conLai
+  );
+
+  let soLanThu = 0;
+  const gioiHanThu = Math.max(
+    1000,
+    mucTieuTao * 100
+  );
+
+  while (
+    ketQua.size < mucTieuTao &&
+    soLanThu < gioiHanThu
+  ) {
+    soLanThu++;
+
+    let ten = "";
 
     for (let i = 0; i < 4; i++) {
-      name += chars[Math.floor(Math.random() * chars.length)];
+      ten += kyTu[
+        Math.floor(Math.random() * kyTu.length)
+      ];
     }
 
-    if (!existing.has(name)) {
-      results.add(name);
+    if (
+      !daTonTai.has(ten) &&
+      !ketQua.has(ten)
+    ) {
+      ketQua.add(ten);
     }
   }
 
-  return [...results];
+  return [...ketQua];
 }
 
-function startGenerator(amount, ownerId) {
-  if (generatorTimer) return false;
+// ==========================================
+// BỘ TẠO TỰ ĐỘNG
+// ==========================================
 
-  generatorTarget = amount;
-  generatedTotal = 0;
-  generatorOwner = ownerId;
+function batDauTao(soLuong) {
+  if (boTaoDangChay) {
+    return false;
+  }
 
-  generatorTimer = setInterval(() => {
-    const remaining = generatorTarget - generatedTotal;
+  boTaoDangChay = true;
+  mucTieu = soLuong;
+  tongDaTao = 0;
 
-    if (remaining <= 0) {
-      stopGenerator();
-      return;
-    }
+  console.log("Đã bắt đầu tạo tên tự động.");
 
-    const batch = generateNames(
-      Math.min(50, remaining)
-    );
+  boTaoTimer = setInterval(() => {
+    try {
+      chuanHoaDuLieu();
 
-    if (batch.length === 0) {
-      stopGenerator();
-      return;
-    }
+      const conLai = mucTieu - tongDaTao;
 
-    data.queue.push(...batch);
-    generatedTotal += batch.length;
+      if (conLai <= 0) {
+        dungTao();
+        return;
+      }
 
-    saveData();
+      const lo = taoDanhSach(
+        Math.min(50, conLai)
+      );
 
-    console.log(
-      `Generated ${generatedTotal}/${generatorTarget}`
-    );
+      if (lo.length === 0) {
+        dungTao();
+        console.log("Không còn tên mới để tạo.");
+        return;
+      }
 
-    if (generatedTotal >= generatorTarget) {
-      stopGenerator();
+      data.queue.push(...lo);
+      tongDaTao += lo.length;
+
+      if (!luuDuLieu()) {
+        dungTao();
+        console.error("Đã dừng do không thể lưu dữ liệu.");
+        return;
+      }
+
+      console.log(
+        `Đã tạo ${tongDaTao}/${mucTieu} tên.`
+      );
+
+      if (tongDaTao >= mucTieu) {
+        dungTao();
+        console.log("Đã hoàn tất tạo tên.");
+      }
+    } catch (error) {
+      console.error("LỖI BỘ TẠO:", error);
+      dungTao();
     }
   }, 2000);
 
   return true;
 }
 
-function stopGenerator() {
-  if (!generatorTimer) return false;
+function dungTao() {
+  if (boTaoTimer) {
+    clearInterval(boTaoTimer);
+  }
 
-  clearInterval(generatorTimer);
-  generatorTimer = null;
-  generatorOwner = null;
+  boTaoTimer = null;
+  boTaoDangChay = false;
 
-  saveData();
+  luuDuLieu();
+
+  console.log("Đã dừng bộ tạo tên.");
 
   return true;
 }
 
-async function sendHitDM(username, confirmer) {
+// ==========================================
+// GỬI THÔNG BÁO RIÊNG
+// ==========================================
+
+async function guiThongBao(ten, nguoiXacNhan) {
   if (!data.dmUserId) {
     return {
-      success: false,
-      message: "Chưa cài DM. Hãy sử dụng /setdm."
+      thanhCong: false,
+      loi: "Bạn chưa đăng ký tài khoản nhận thông báo."
     };
   }
 
   try {
-    const user = await client.users.fetch(data.dmUserId);
+    const nguoiNhan = await client.users.fetch(
+      data.dmUserId
+    );
 
     const embed = new EmbedBuilder()
       .setColor(0xD6A64F)
-      .setTitle("0PA8 — NEW 4C HIT")
+      .setTitle("0PA8 — PHÁT HIỆN TÊN 4C")
       .setDescription(
-        `Username: **${username}**`
+        `Tên người dùng: **${ten}**`
       )
       .addFields(
         {
-          name: "Verification",
-          value: "Manually confirmed",
+          name: "Trạng thái",
+          value: "Đã xác minh thủ công",
           inline: true
         },
         {
-          name: "Confirmed by",
-          value: `${confirmer}`,
+          name: "Người xác nhận",
+          value: nguoiXacNhan.username,
           inline: true
         }
       )
@@ -281,280 +464,379 @@ async function sendHitDM(username, confirmer) {
         text: "0PA8 4C Checker"
       });
 
-    await user.send({
+    await nguoiNhan.send({
       embeds: [embed]
     });
 
-    return { success: true };
-
+    return {
+      thanhCong: true
+    };
   } catch (error) {
-    console.error("DM error:", error);
+    console.error("LỖI GỬI THÔNG BÁO:", error);
 
     return {
-      success: false,
-      message: "Không gửi được DM. Hãy kiểm tra cài đặt quyền riêng tư."
+      thanhCong: false,
+      loi: "Không gửi được tin nhắn riêng. Hãy kiểm tra quyền riêng tư Discord."
     };
   }
 }
 
-client.once("ready", () => {
+// ==========================================
+// BOT SẴN SÀNG
+// ==========================================
+
+client.once(Events.ClientReady, bot => {
   console.log(
-    `0PA8 4C Checker online: ${client.user.tag}`
+    `Bot đã trực tuyến: ${bot.user.tag}`
+  );
+
+  console.log(
+    `Đã tải ${data.queue.length} tên trong danh sách chờ.`
+  );
+
+  console.log(
+    `Đã ghi nhận ${data.hits.length} tên.`
   );
 });
 
-client.on("interactionCreate", async interaction => {
-  if (!interaction.isChatInputCommand()) return;
+// ==========================================
+// XỬ LÝ LỆNH
+// ==========================================
 
-  const command = interaction.commandName;
-
-  try {
-    if (command === "setdm") {
-      data.dmUserId = interaction.user.id;
-      saveData();
-
-      return interaction.reply({
-        content: "✅ Đã cài DM nhận thông báo cho tài khoản này.",
-        ephemeral: true
-      });
+client.on(
+  Events.InteractionCreate,
+  async interaction => {
+    if (!interaction.isChatInputCommand()) {
+      return;
     }
 
-    if (command === "generate") {
-      const amount =
-        interaction.options.getInteger("amount") || 10;
+    const lenh = interaction.commandName;
 
-      const names = generateNames(amount);
+    try {
+      chuanHoaDuLieu();
 
-      return interaction.reply({
-        content:
-          `**0PA8 GENERATED ${names.length} NAMES**\n` +
-          "```text\n" +
-          names.join("\n") +
-          "\n```",
-        ephemeral: true
-      });
-    }
+      // ĐĂNG KÝ DM
+      if (lenh === "setdm") {
+        if (
+          data.dmUserId &&
+          data.dmUserId !== interaction.user.id
+        ) {
+          return interaction.reply({
+            content: "❌ Tài khoản nhận thông báo đã được đăng ký bởi người khác.",
+            ...PHAN_HOI_RIENG
+          });
+        }
 
-    if (command === "start") {
-      if (data.dmUserId && interaction.user.id !== data.dmUserId) {
+        data.dmUserId = interaction.user.id;
+
+        if (!luuDuLieu()) {
+          return interaction.reply({
+            content: "❌ Không thể lưu cài đặt nhận thông báo.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
         return interaction.reply({
-          content: "❌ Chỉ người đã đăng ký DM mới được chạy bot.",
-          ephemeral: true
+          content: "✅ Đã đăng ký thành công! Bot sẽ gửi thông báo riêng cho bạn.",
+          ...PHAN_HOI_RIENG
         });
       }
 
-      const amount =
-        interaction.options.getInteger("amount") || 1000;
-
-      const started = startGenerator(
-        amount,
-        interaction.user.id
-      );
-
-      return interaction.reply({
-        content: started
-          ? `🚀 AUTO 4C STARTED\nMục tiêu: ${amount} username.\nTên sẽ được tạo và thêm vào queue.`
-          : "⚠️ Auto Generate đang chạy rồi.",
-        ephemeral: true
-      });
-    }
-
-    if (command === "stop") {
-      if (data.dmUserId && interaction.user.id !== data.dmUserId) {
+      // HƯỚNG DẪN
+      if (lenh === "help") {
         return interaction.reply({
-          content: "❌ Bạn không có quyền dừng bot.",
-          ephemeral: true
+          content:
+            "**0PA8 — HƯỚNG DẪN SỬ DỤNG**\n\n" +
+            "`/setdm` — Đăng ký nhận thông báo riêng.\n" +
+            "`/generate` — Tạo tên 4 ký tự.\n" +
+            "`/start` — Bắt đầu tạo tên hàng loạt.\n" +
+            "`/stop` — Dừng tạo tên.\n" +
+            "`/status` — Xem trạng thái.\n" +
+            "`/queueadd` — Thêm tên vào danh sách chờ.\n" +
+            "`/queuelist` — Xem danh sách chờ.\n" +
+            "`/queueremove` — Xóa tên khỏi danh sách chờ.\n" +
+            "`/hit` — Xác nhận thủ công và gửi thông báo.",
+          ...PHAN_HOI_RIENG
         });
       }
 
-      const stopped = stopGenerator();
+      // TẠO TÊN THỦ CÔNG
+      if (lenh === "generate") {
+        const soLuong =
+          interaction.options.getInteger("amount") || 10;
 
-      return interaction.reply({
-        content: stopped
-          ? "🛑 Đã dừng Auto Generate."
-          : "⚠️ Bot hiện không chạy.",
-        ephemeral: true
-      });
-    }
+        const danhSach = taoDanhSach(soLuong);
 
-    if (command === "status") {
-      return interaction.reply({
-        content:
-          `**0PA8 STATUS**\n` +
-          `State: ${generatorTimer ? "RUNNING" : "STOPPED"}\n` +
-          `Generated: ${generatedTotal}/${generatorTarget}\n` +
-          `Queue: ${data.queue.length}\n` +
-          `Hits: ${data.hits.length}`,
-        ephemeral: true
-      });
-    }
+        if (danhSach.length === 0) {
+          return interaction.reply({
+            content: "Không còn tên mới để tạo.",
+            ...PHAN_HOI_RIENG
+          });
+        }
 
-    if (command === "queueadd") {
-      const username = interaction.options
-        .getString("username")
-        .toLowerCase();
-
-      if (!isFourCharacters(username)) {
         return interaction.reply({
-          content: "❌ Username phải có đúng 4 ký tự hợp lệ.",
-          ephemeral: true
+          content:
+            `**ĐÃ TẠO ${danhSach.length} TÊN**\n` +
+            "```text\n" +
+            danhSach.join("\n") +
+            "\n```",
+          ...PHAN_HOI_RIENG
         });
       }
+
+      // KIỂM TRA QUYỀN
+      const lenhChuBot = [
+        "start",
+        "stop",
+        "status",
+        "queueadd",
+        "queuelist",
+        "queueremove",
+        "hit"
+      ];
 
       if (
-        data.queue.includes(username) ||
-        data.hits.includes(username)
+        lenhChuBot.includes(lenh) &&
+        !laChuBot(interaction.user.id)
       ) {
         return interaction.reply({
-          content: "⚠️ Username đã tồn tại.",
-          ephemeral: true
+          content: "❌ Bạn không có quyền sử dụng lệnh này. Chủ bot cần đăng ký bằng `/setdm` trước.",
+          ...PHAN_HOI_RIENG
         });
       }
 
-      data.queue.push(username);
-      saveData();
+      // BẮT ĐẦU
+      if (lenh === "start") {
+        const soLuong =
+          interaction.options.getInteger("amount") || 1000;
 
-      return interaction.reply({
-        content: `✅ Đã thêm ${username} vào queue.`,
-        ephemeral: true
-      });
-    }
+        const thanhCong = batDauTao(soLuong);
 
-    if (command === "queuelist") {
-      if (data.queue.length === 0) {
         return interaction.reply({
-          content: "Queue đang trống.",
-          ephemeral: true
+          content: thanhCong
+            ? `🚀 **ĐÃ BẮT ĐẦU TẠO TÊN**\nMục tiêu: ${soLuong} tên.\nCác tên mới sẽ được tự động thêm vào danh sách chờ.`
+            : "⚠️ Bộ tạo đang hoạt động. Hãy dùng `/status` để xem tiến trình.",
+          ...PHAN_HOI_RIENG
         });
       }
 
-      const page = data.queue.slice(0, 80);
+      // DỪNG
+      if (lenh === "stop") {
+        const daDung = dungTao();
 
-      return interaction.reply({
-        content:
-          `**QUEUE: ${data.queue.length} NAMES**\n` +
-          "```text\n" +
-          page.join("\n") +
-          "\n```",
-        ephemeral: true
-      });
-    }
-
-    if (command === "queueremove") {
-      const username = interaction.options
-        .getString("username")
-        .toLowerCase();
-
-      const index = data.queue.indexOf(username);
-
-      if (index === -1) {
         return interaction.reply({
-          content: "❌ Không tìm thấy username.",
-          ephemeral: true
+          content: daDung
+            ? "🛑 Đã dừng quá trình tạo tên."
+            : "⚠️ Bộ tạo hiện không hoạt động.",
+          ...PHAN_HOI_RIENG
         });
       }
 
-      data.queue.splice(index, 1);
-      saveData();
-
-      return interaction.reply({
-        content: `✅ Đã xóa ${username}.`,
-        ephemeral: true
-      });
-    }
-
-    if (command === "hit") {
-      if (!data.dmUserId || interaction.user.id !== data.dmUserId) {
+      // TRẠNG THÁI
+      if (lenh === "status") {
         return interaction.reply({
-          content: "❌ Chỉ tài khoản nhận DM mới được xác nhận hit.",
-          ephemeral: true
+          content:
+            "**TRẠNG THÁI 0PA8**\n\n" +
+            `Hoạt động: ${boTaoDangChay ? "🟢 Đang chạy" : "🔴 Đã dừng"}\n` +
+            `Đã tạo: ${tongDaTao}/${mucTieu}\n` +
+            `Tên trong danh sách chờ: ${data.queue.length}\n` +
+            `Tên đã ghi nhận: ${data.hits.length}`,
+          ...PHAN_HOI_RIENG
         });
       }
 
-      const username = interaction.options
-        .getString("username")
-        .toLowerCase();
+      // THÊM TÊN
+      if (lenh === "queueadd") {
+        const ten = interaction.options
+          .getString("username")
+          .toLowerCase();
 
-      if (!isFourCharacters(username)) {
+        if (!tenHopLe(ten)) {
+          return interaction.reply({
+            content: "❌ Tên phải gồm đúng 4 chữ cái hoặc số.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
+        if (
+          data.queue.includes(ten) ||
+          data.hits.includes(ten)
+        ) {
+          return interaction.reply({
+            content: "⚠️ Tên này đã tồn tại trong dữ liệu.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
+        data.queue.push(ten);
+
+        if (!luuDuLieu()) {
+          data.queue.pop();
+
+          return interaction.reply({
+            content: "❌ Không thể lưu tên vào danh sách.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
         return interaction.reply({
-          content: "❌ Username không hợp lệ.",
-          ephemeral: true
+          content: `✅ Đã thêm **${ten}** vào danh sách chờ.`,
+          ...PHAN_HOI_RIENG
         });
       }
 
-      if (data.hits.includes(username)) {
+      // XEM DANH SÁCH
+      if (lenh === "queuelist") {
+        if (data.queue.length === 0) {
+          return interaction.reply({
+            content: "Danh sách chờ hiện đang trống.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
+        const danhSach = data.queue.slice(0, 80);
+
         return interaction.reply({
-          content: "⚠️ Username đã được ghi nhận.",
-          ephemeral: true
+          content:
+            `**DANH SÁCH CHỜ — ${data.queue.length} TÊN**\n` +
+            "```text\n" +
+            danhSach.join("\n") +
+            "\n```" +
+            (
+              data.queue.length > 80
+                ? `\nCòn ${data.queue.length - 80} tên chưa hiển thị.`
+                : ""
+            ),
+          ...PHAN_HOI_RIENG
         });
       }
 
-      const result = await sendHitDM(
-        username,
-        interaction.user
+      // XÓA TÊN
+      if (lenh === "queueremove") {
+        const ten = interaction.options
+          .getString("username")
+          .toLowerCase();
+
+        const viTri = data.queue.indexOf(ten);
+
+        if (viTri === -1) {
+          return interaction.reply({
+            content: "❌ Không tìm thấy tên trong danh sách chờ.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
+        const daXoa = data.queue.splice(viTri, 1);
+
+        if (!luuDuLieu()) {
+          data.queue.splice(viTri, 0, ...daXoa);
+
+          return interaction.reply({
+            content: "❌ Không thể lưu thay đổi.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
+        return interaction.reply({
+          content: `✅ Đã xóa **${ten}** khỏi danh sách chờ.`,
+          ...PHAN_HOI_RIENG
+        });
+      }
+
+      // XÁC NHẬN TÊN VÀ GỬI DM
+      if (lenh === "hit") {
+        const ten = interaction.options
+          .getString("username")
+          .toLowerCase();
+
+        if (!tenHopLe(ten)) {
+          return interaction.reply({
+            content: "❌ Tên không hợp lệ.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
+        if (data.hits.includes(ten)) {
+          return interaction.reply({
+            content: "⚠️ Tên này đã được ghi nhận trước đó.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
+        const ketQua = await guiThongBao(
+          ten,
+          interaction.user
+        );
+
+        if (!ketQua.thanhCong) {
+          return interaction.reply({
+            content: `❌ ${ketQua.loi}`,
+            ...PHAN_HOI_RIENG
+          });
+        }
+
+        const queueCu = [...data.queue];
+        const hitsCu = [...data.hits];
+
+        dungTao();
+
+        data.hits.push(ten);
+
+        data.queue = data.queue.filter(
+          item => item !== ten
+        );
+
+        if (!luuDuLieu()) {
+          data.queue = queueCu;
+          data.hits = hitsCu;
+
+          return interaction.reply({
+            content: "⚠️ Đã gửi thông báo nhưng không lưu được dữ liệu.",
+            ...PHAN_HOI_RIENG
+          });
+        }
+
+        return interaction.reply({
+          content:
+            `✅ Đã gửi thông báo riêng cho **${ten}**.\n` +
+            "🛑 Quá trình tạo tên đã dừng.",
+          ...PHAN_HOI_RIENG
+        });
+      }
+
+    } catch (error) {
+      console.error(
+        `LỖI LỆNH ${lenh}:`,
+        error
       );
 
-      if (!result.success) {
-        return interaction.reply({
-          content: `❌ ${result.message}`,
-          ephemeral: true
-        });
+      const phanHoi = {
+        content: "❌ Đã xảy ra lỗi. Vui lòng thử lại.",
+        ...PHAN_HOI_RIENG
+      };
+
+      if (interaction.replied || interaction.deferred) {
+        await interaction.followUp(phanHoi).catch(() => {});
+      } else {
+        await interaction.reply(phanHoi).catch(() => {});
       }
-
-      stopGenerator();
-
-      data.hits.push(username);
-      data.queue = data.queue.filter(
-        name => name !== username
-      );
-
-      saveData();
-
-      return interaction.reply({
-        content: `✅ Đã gửi DM thành công cho hit ${username}. Auto Generate đã dừng.`,
-        ephemeral: true
-      });
-    }
-
-    if (command === "help") {
-      return interaction.reply({
-        content:
-          "**0PA8 4C CHECKER V5**\n\n" +
-          "`/setdm` — Cài DM\n" +
-          "`/generate` — Tạo username\n" +
-          "`/start` — Chạy Auto Generate\n" +
-          "`/stop` — Dừng\n" +
-          "`/status` — Tiến trình\n" +
-          "`/queueadd` — Thêm tên\n" +
-          "`/queuelist` — Xem queue\n" +
-          "`/queueremove` — Xóa tên\n" +
-          "`/hit` — Xác nhận và gửi DM",
-        ephemeral: true
-      });
-    }
-
-  } catch (error) {
-    console.error("Command error:", error);
-
-    const response = {
-      content: "❌ Có lỗi xảy ra. Hãy thử lại.",
-      ephemeral: true
-    };
-
-    if (interaction.replied || interaction.deferred) {
-      await interaction.followUp(response).catch(() => {});
-    } else {
-      await interaction.reply(response).catch(() => {});
     }
   }
-});
+);
 
-async function start() {
-  await registerCommands();
+// ==========================================
+// KHỞI ĐỘNG
+// ==========================================
+
+async function khoiDongBot() {
+  console.log("Đang khởi động 0PA8 4C Checker...");
+
+  await dangKyLenh();
+
   await client.login(TOKEN);
 }
 
-start().catch(error => {
-  console.error("Startup error:", error);
+khoiDongBot().catch(error => {
+  console.error("LỖI KHỞI ĐỘNG BOT:", error);
   process.exit(1);
 });
