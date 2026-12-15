@@ -1,16 +1,16 @@
 
 {
-  "name": "0pa8-4c-checker",
-  "version": "1.0.0",
-  "description": "0PA8 Discord 4C Username Generator",
+  "name": "0pa8-4c-sniper",
+  "version": "2.0.0",
+  "private": true,
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
-  "dependencies": {
-    "discord.js": "^14.21.0"
-  },
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "discord.js": "^14.21.0"
   }
 }
