@@ -198,15 +198,25 @@ client.once('clientReady', async () => {
 
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
-  const channel = await client.channels.fetch(CHANNEL_ID).catch(() => null);
+  let channel = null;
+  if (CHANNEL_ID) {
+    channel = await client.channels.fetch(CHANNEL_ID).catch(() => null);
+  }
   if (!channel) {
-    await interaction.reply({ content: 'Không tìm thấy kênh CHANNEL_ID.', ephemeral: true });
+    channel = interaction.channel;
+  }
+  if (!channel) {
+    await interaction.reply({ content: 'Không tìm thấy kênh. Ní set CHANNEL_ID trong FadeHost hoặc gõ lệnh trong kênh cần gửi.', ephemeral: true });
     return;
   }
 
   if (interaction.commandName === 'start') {
     if (isRunning) {
       await interaction.reply({ content: 'Bot đang chạy rồi ní.', ephemeral: true });
+      return;
+    }
+    if (!USER_TOKEN) {
+      await interaction.reply({ content: 'Chưa set USER_TOKEN trong FadeHost nên không check tên được.', ephemeral: true });
       return;
     }
     const mode = interaction.options.getString('che_do');
