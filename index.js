@@ -2,7 +2,7 @@ require('dotenv').config();
 const { Client, GatewayIntentBits, SlashCommandBuilder, REST, Routes, EmbedBuilder } = require('discord.js');
 const fetch = require('node-fetch');
 
-const BOT_TOKEN = process.env.BOT_TOKEN;
+const BOT_TOKEN = process.env.BOT_TOKEN || process.env.DISCORD_TOKEN || process.env.DISCORD_BOT_TOKEN || process.env.TOKEN;
 const USER_TOKEN = process.env.USER_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const GUILD_ID = process.env.GUILD_ID;
@@ -180,11 +180,17 @@ const commands = [
 
 const rest = new REST({ version: '10' }).setToken(BOT_TOKEN);
 
-client.once('ready', async () => {
+client.once('clientReady', async () => {
   console.log(`Bot đã online: ${client.user.tag}`);
   try {
-    await rest.put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: commands });
-    console.log('Đã đăng ký lệnh /start /stop /check');
+    const appId = CLIENT_ID || client.user.id;
+    if (GUILD_ID) {
+      await rest.put(Routes.applicationGuildCommands(appId, GUILD_ID), { body: commands });
+      console.log('Đã đăng ký lệnh guild.');
+    } else {
+      await rest.put(Routes.applicationCommands(appId), { body: commands });
+      console.log('GUILD_ID trống, đã đăng ký lệnh toàn Discord.');
+    }
   } catch (e) {
     console.log('Lỗi đăng ký lệnh:', e);
   }
