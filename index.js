@@ -1,4 +1,5 @@
 require('dotenv').config();
+const fs = require('fs');
 const { Client, GatewayIntentBits, SlashCommandBuilder, REST, Routes, EmbedBuilder } = require('discord.js');
 const fetch = require('node-fetch');
 
@@ -6,10 +7,36 @@ const BOT_TOKEN = process.env.BOT_TOKEN || process.env.DISCORD_TOKEN || process.
 const USER_TOKEN = process.env.USER_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const GUILD_ID = process.env.GUILD_ID;
-const CHANNEL_ID = process.env.CHANNEL_ID;
-const ROLE_ID = process.env.ROLE_ID;
+const ENV_CHANNEL_ID = process.env.CHANNEL_ID;
+const ENV_ROLE_ID = process.env.ROLE_ID;
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+
+// Lưu config setchannel / setrole vào file để redeploy không mất
+const CONFIG_PATH = './config.json';
+function loadConfig() {
+  try {
+    if (fs.existsSync(CONFIG_PATH)) {
+      return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    }
+  } catch (e) {}
+  return {};
+}
+function saveConfig(cfg) {
+  try {
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+  } catch (e) {}
+}
+let config = loadConfig();
+
+function getChannelId(guildId) {
+  if (config[guildId]?.channelId) return config[guildId].channelId;
+  return ENV_CHANNEL_ID || null;
+}
+function getRoleId(guildId) {
+  if (config[guildId]?.roleId) return config[guildId].roleId;
+  return ENV_ROLE_ID || null;
+}
 
 const CHARSET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -39,6 +66,7 @@ let startTime = null;
 let checkedCount = 0;
 let statusMessageId = null;
 let lastStatusUpdate = 0;
+let currentGuildId = null;
 
 function formatTime(ms) {
   const totalSec = Math.floor(ms / 1000);
@@ -103,9 +131,11 @@ async function checkName(username) {
 
 async function sendHitEmbed(channel, username) {
   hitCount++;
+  const roleId = getRoleId(currentGuildId);
+  const ping = roleId ? `<@&${roleId}>\n` : '';
   const embed = new EmbedBuilder()
     .setColor(0x57F287)
-    .setDescription(`<@&${ROLE_ID}>\n**+ ${username}**\n\n\`Chế độ ${getModeLabel(currentMode)} • Hit #${hitCount}\``)
+    .setDescription(`${ping}**+ ${username}**\n\n\`Chế độ ${getModeLabel(currentMode)} • Hit #${hitCount}\``)
     .setFooter({ text: 'Checker' })
     .setTimestamp();
   await channel.send({ embeds: [embed] });
@@ -176,6 +206,8 @@ const commands = [
     )),
   new SlashCommandBuilder().setName('stop').setDescription('Dừng quét'),
   new SlashCommandBuilder().setName('check').setDescription('Check 1 tên cụ thể').addStringOption(o => o.setName('name').setDescription('Tên cần check').setRequired(true)),
+  new SlashCommandBuilder().setName('setchannel').setDescription('Set kênh gửi Hit là kênh hiện tại'),
+  new SlashCommandBuilder().setName('setrole').setDescription('Set role ping khi trúng tên').addRoleOption(o => o.setName('role').setDescription('Role cần ping').setRequired(true)),
 ].map(c => c.toJSON());
 
 const rest = new REST({ version: '10' }).setToken(BOT_TOKEN);
@@ -198,15 +230,36 @@ client.once('clientReady', async () => {
 
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
+  const guildId = interaction.guildId || 'dm';
+  currentGuildId = guildId;
+
+  if (interaction.commandName === 'setchannel') {
+    if (!config[guildId]) config[guildId] = {};
+    config[guildId].channelId = interaction.channelId;
+    saveConfig(config);
+    await interaction.reply({ content: `✅ Đã set kênh gửi Hit là <#${interaction.channelId}>` });
+    return;
+  }
+
+  if (interaction.commandName === 'setrole') {
+    const role = interaction.options.getRole('role');
+    if (!config[guildId]) config[guildId] = {};
+    config[guildId].roleId = role.id;
+    saveConfig(config);
+    await interaction.reply({ content: `✅ Đã set role ping là <@&${role.id}>` });
+    return;
+  }
+
   let channel = null;
-  if (CHANNEL_ID) {
-    channel = await client.channels.fetch(CHANNEL_ID).catch(() => null);
+  const savedChannelId = getChannelId(guildId);
+  if (savedChannelId) {
+    channel = await client.channels.fetch(savedChannelId).catch(() => null);
   }
   if (!channel) {
     channel = interaction.channel;
   }
   if (!channel) {
-    await interaction.reply({ content: 'Không tìm thấy kênh. Ní set CHANNEL_ID trong FadeHost hoặc gõ lệnh trong kênh cần gửi.', ephemeral: true });
+    await interaction.reply({ content: 'Không tìm thấy kênh. Ní gõ /setchannel trong kênh cần gửi trước.', ephemeral: true });
     return;
   }
 
@@ -253,9 +306,11 @@ client.on('interactionCreate', async (interaction) => {
     const isFree = await checkName(name);
     const len = name.length;
     const label = len === 3 ? '3C' : len === 4 ? '4C' : len === 5 ? '5C' : `${len}C`;
+    const roleId = getRoleId(guildId);
+    const ping = isFree && roleId ? `<@&${roleId}>\n` : '';
     const embed = new EmbedBuilder()
       .setColor(isFree ? 0x57F287 : 0xED4245)
-      .setDescription(isFree ? `<@&${ROLE_ID}>\n**+ ${name}**\n\n\`Chế độ ${label} • Check lẻ\`` : `**- ${name}**\n\nTên này đã bị lấy rồi.`)
+      .setDescription(isFree ? `${ping}**+ ${name}**\n\n\`Chế độ ${label} • Check lẻ\`` : `**- ${name}**\n\nTên này đã bị lấy rồi.`)
       .setTimestamp();
     await interaction.editReply({ embeds: [embed] });
   }
