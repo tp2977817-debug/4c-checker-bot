@@ -1,10 +1,18 @@
 {
-  "name": "0pa8-4c-checker",
-  "version": "6.0.0",
-  "private": true,
-  "type": "module",
+  "name": "4c-checker-bot",
+  "version": "1.0.0",
+  "description": "Bot check ten Discord 3C 4C 5C",
   "main": "index.js",
-  "scripts": { "start": "node index.js" },
-  "engines": { "node": ">=18.17.0" },
-  "dependencies": { "discord.js": "^14.24.2" }
+  "type": "commonjs",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.5",
+    "node-fetch": "^2.7.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
 }
